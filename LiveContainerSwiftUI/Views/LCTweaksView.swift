@@ -211,7 +211,7 @@ struct LCTweakFolderView : View {
                 renameFileInput.close(result: "")
             }
         )
-        .betterFileImporter(isPresented: $choosingTweak, types: [.dylib, .lcFramework, /*.deb*/], multiple: true, callback: { fileUrls in
+        .betterFileImporter(isPresented: $choosingTweak, types: [.dylib, .lcFramework, .deb], multiple: true, callback: { fileUrls in
             Task { await startInstallTweak(fileUrls) }
         }, onDismiss: {
             choosingTweak = false
@@ -373,6 +373,10 @@ struct LCTweakFolderView : View {
                 if(!fileUrl.isFileURL) {
                     throw "lc.tweakView.notFileError %@".localizeWithFormat(fileUrl.lastPathComponent)
                 }
+                if fileUrl.pathExtension.lowercased() == "deb" {
+                    try await installTweaksFromDeb(fileUrl)
+                    continue
+                }
                 let toPath = self.baseUrl.appendingPathComponent(fileUrl.lastPathComponent)
                 try fm.moveItem(at: fileUrl, to: toPath)
                 LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _ in
@@ -385,8 +389,78 @@ struct LCTweakFolderView : View {
             }
         } catch {
             errorInfo = error.localizedDescription
-            errorShow = true            
+            errorShow = true
             return
+        }
+    }
+
+    func installTweaksFromDeb(_ debUrl: URL) async throws {
+        let fm = FileManager()
+        let progress = Progress()
+        let extractDir = FileManager.default.temporaryDirectory.appendingPathComponent("LCDeb-\(UUID().uuidString)")
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: extractDir) }
+
+        if extractDeb(debUrl.path, extractDir.path, progress) != 0 {
+            throw "lc.tweakView.debExtractError".loc
+        }
+
+        guard let enumerator = fm.enumerator(at: extractDir, includingPropertiesForKeys: [.isDirectoryKey]) else {
+            throw "lc.tweakView.debExtractError".loc
+        }
+        var allUrls: [URL] = []
+        for case let url as URL in enumerator {
+            allUrls.append(url)
+        }
+
+        // Tweak dylibs usually live in these directories inside the deb
+        let tweakDirHints = ["MobileSubstrate/DynamicLibraries", "lib/TweakInject", "TweakInject", "substrate"]
+        var dylibUrls: [URL] = []
+        for url in allUrls where url.lastPathComponent.hasSuffix(".dylib") {
+            // skip dylibs inside app frameworks
+            if url.pathComponents.contains(where: { $0.hasSuffix(".framework") }) {
+                continue
+            }
+            dylibUrls.append(url)
+        }
+        if dylibUrls.isEmpty {
+            throw "lc.tweakView.noDylibInDeb".loc
+        }
+        // prefer dylibs inside the known tweak directories
+        let preferred = dylibUrls.filter { url in
+            tweakDirHints.contains { hint in url.path.contains(hint) }
+        }
+        if !preferred.isEmpty {
+            dylibUrls = preferred
+        }
+
+        // copy resource bundles sitting next to the tweak dylibs
+        var bundleUrls: [URL] = []
+        let dylibParents = Set(dylibUrls.map { $0.deletingLastPathComponent().path })
+        for url in allUrls {
+            var isDir: ObjCBool = false
+            fm.fileExists(atPath: url.path, isDirectory: &isDir)
+            guard isDir.boolValue else { continue }
+            guard url.lastPathComponent.hasSuffix(".bundle") || url.lastPathComponent.hasSuffix(".framework") else { continue }
+            guard dylibParents.contains(url.deletingLastPathComponent().path) else { continue }
+            bundleUrls.append(url)
+        }
+        for url in bundleUrls {
+            let dest = self.baseUrl.appendingPathComponent(url.lastPathComponent)
+            try? fm.removeItem(at: dest)
+            try fm.copyItem(at: url, to: dest)
+        }
+
+        for url in dylibUrls {
+            let toPath = self.baseUrl.appendingPathComponent(url.lastPathComponent)
+            try? fm.removeItem(at: toPath)
+            try fm.copyItem(at: url, to: toPath)
+            LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _ in
+                LCPatchAddRPath(path, header);
+            }
+            if !self.tweakItems.contains(where: { $0.fileUrl == toPath }) {
+                self.tweakItems.append(LCTweakItem(fileUrl: toPath, isFolder: false, isFramework: false, isTweak: true, isEnabled: true))
+            }
         }
     }
 }

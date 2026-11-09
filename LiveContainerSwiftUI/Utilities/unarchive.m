@@ -2,6 +2,8 @@
 
 #include "archive.h"
 #include "archive_entry.h"
+#include <fcntl.h>
+#include <unistd.h>
 
 static int
 copy_data(struct archive *ar, struct archive *aw, NSProgress *progress)
@@ -80,12 +82,12 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
             fprintf(stderr, "%s\n", archive_error_string(a));
         if (r < ARCHIVE_WARN)
             break;
-        
+
         NSString* currentFile = [NSString stringWithUTF8String:archive_entry_pathname(entry)];
         NSString* fullOutputPath = [extractionPath stringByAppendingPathComponent:currentFile];
         //printf("extracting %@ to %@\n", currentFile, fullOutputPath);
         archive_entry_set_pathname(entry, fullOutputPath.fileSystemRepresentation);
-        
+
         r = archive_write_header(ext, entry);
         if (r < ARCHIVE_OK)
             fprintf(stderr, "%s\n", archive_error_string(ext));
@@ -106,6 +108,71 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
     archive_read_free(a);
     archive_write_close(ext);
     archive_write_free(ext);
-    
+
     return 0;
+}
+
+int extractDeb(NSString* fileToExtract, NSString* extractionPath, NSProgress* progress)
+{
+    struct archive *a;
+    struct archive_entry *entry;
+    int r;
+    NSString* dataTarPath = nil;
+
+    // A deb is an ar archive containing debian-binary, control.tar.* and data.tar.*
+    a = archive_read_new();
+    archive_read_support_format_ar(a);
+    archive_read_support_filter_all(a);
+    if ((r = archive_read_open_filename(a, fileToExtract.fileSystemRepresentation, 10240))) {
+        fprintf(stderr, "[LC] failed to open deb: %s\n", archive_error_string(a));
+        archive_read_free(a);
+        return 1;
+    }
+
+    while ((r = archive_read_next_header(a, &entry)) != ARCHIVE_EOF) {
+        if (r < ARCHIVE_OK)
+            fprintf(stderr, "%s\n", archive_error_string(a));
+        if (r < ARCHIVE_WARN)
+            break;
+
+        NSString* entryName = [NSString stringWithUTF8String:archive_entry_pathname(entry)];
+        if ([entryName hasPrefix:@"data.tar"]) {
+            dataTarPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"LCDeb-%@-data.tar", [NSUUID UUID].UUIDString]];
+            int fd = open(dataTarPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0) {
+                dataTarPath = nil;
+                break;
+            }
+            const void *buff;
+            size_t size;
+            la_int64_t offset;
+            bool ok = true;
+            while ((r = archive_read_data_block(a, &buff, &size, &offset)) != ARCHIVE_EOF) {
+                if (r < ARCHIVE_OK) {
+                    ok = false;
+                    break;
+                }
+                if (write(fd, buff, size) != (ssize_t)size) {
+                    ok = false;
+                    break;
+                }
+            }
+            close(fd);
+            if (!ok) {
+                dataTarPath = nil;
+            }
+            break;
+        }
+    }
+    archive_read_close(a);
+    archive_read_free(a);
+
+    if (!dataTarPath)
+        return 2;
+
+    // data.tar.xz / data.tar.gz / data.tar.zst ... are handled by the filter detection in extract()
+    int result = extract(dataTarPath, extractionPath, progress);
+    unlink(dataTarPath.fileSystemRepresentation);
+    return result;
 }
