@@ -31949,6 +31949,40 @@
         }
       }
     },
+    "lc.tweakView.debExtractError" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to extract the deb package."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "deb 包解压失败。"
+          }
+        }
+      }
+    },
+    "lc.tweakView.noDylibInDeb" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No tweak dylib found in the deb package."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 deb 包里没有找到可用的 tweak dylib。"
+          }
+        }
+      }
+    },
     "lc.tweakView.notFileError %@" : {
       "extractionState" : "manual",
       "localizations" : {
